@@ -102,7 +102,8 @@ button.mini{padding:5px 10px;font-size:12px}
  </section>
  <section class="panel noprint" id="hist">
   <h2>History</h2>
-  <p class="hint">Every list you summarise is saved here automatically, on this computer and browser. Open one to see or print it again.</p>
+  <p class="hint">Every list you summarise is saved here automatically and shared with the team. Open one to see or print it again.</p>
+  <p class="hint" id="cstat"></p>
   <div class="hbar">
    <div><label for="hq">Find a material</label><input type="text" id="hq" autocomplete="off" placeholder="e.g. flex duct, Polyaire, 38SLS10"></div>
    <button class="ghost" id="hexp" type="button">Download backup</button>
@@ -114,6 +115,8 @@ button.mini{padding:5px 10px;font-size:12px}
  </section>
  <section class="sheet" id="sheet" hidden></section>
 </div>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
 <script>
 (function(){
@@ -182,15 +185,33 @@ function render(){
 }
 
 var HKEY="vp-material-history-v1",curId=null,pendingDel=null;
-function hload(){try{var a=JSON.parse(localStorage.getItem(HKEY)||"[]");return Array.isArray(a)?a:[]}catch(e){return []}}
-function hsave(a){try{localStorage.setItem(HKEY,JSON.stringify(a));return true}catch(e){$("hmsg").textContent="This browser would not save the history. Download a backup instead.";return false}}
+var hcache=null,CL={db:null,seen:{},ok:false,err:false};
+function hloadLocal(){try{var a=JSON.parse(localStorage.getItem(HKEY)||"[]");return Array.isArray(a)?a:[]}catch(e){return []}}
+function hload(){if(!hcache)hcache=hloadLocal();return hcache}
+function hlocal(a){try{localStorage.setItem(HKEY,JSON.stringify(a))}catch(e){}}
+function hsave(a){hcache=a;hlocal(a);cloudPush();return true}
+function hhash(t){var h=5381,i;for(i=0;i<t.length;i++)h=((h<<5)+h+t.charCodeAt(i))|0;return (h>>>0).toString(36)}
+function clean(h){if(!h||typeof h.id!=="string"||!Array.isArray(h.items))return null;return JSON.parse(JSON.stringify(h))}
+function cloudUI(){var s=$("cstat");if(!s)return;s.textContent=!CL.db?"Shared history is not available here. History is kept in this browser only.":CL.err?"Offline. Saved in this browser and will upload when it reconnects.":CL.ok?"Shared with the team \u00b7 up to date":"Connecting\u2026"}
+function cloudPush(){if(!CL.db)return;hload().forEach(function(h){var c=clean(h);if(!c)return;var j=JSON.stringify(c);if(CL.seen[c.id]===j)return;CL.seen[c.id]=j;
+ CL.db.collection("materialSummaries").doc(c.id).set(c).then(function(){CL.err=false;cloudUI()},function(){delete CL.seen[c.id];CL.err=true;cloudUI()})})}
+function cloudApply(sn){var a=hload().slice(),by={},ch=false;a.forEach(function(h){by[h.id]=h});
+ sn.docChanges().forEach(function(c){var d=clean(c.doc.data());if(!d)return;
+  if(c.type==="removed"){if(by[d.id]){a=a.filter(function(x){return x.id!==d.id});delete by[d.id];delete CL.seen[d.id];ch=true;if(curId===d.id)curId=null}return}
+  CL.seen[d.id]=JSON.stringify(d);var l=by[d.id];
+  if(!l){a.push(d);by[d.id]=d;ch=true}else if((d.savedAt||"")>(l.savedAt||"")||JSON.stringify(clean(l))!==JSON.stringify(d)&&(d.savedAt||"")===(l.savedAt||"")){a[a.indexOf(l)]=d;by[d.id]=d;ch=true}});
+ if(ch){a.sort(function(x,y){return (y.savedAt||"").localeCompare(x.savedAt||"")});hcache=a;hlocal(a);drawHistory()}}
+function cloudInit(){
+ try{if(!window.firebase)throw 0;var app=firebase.apps.length?firebase.apps[0]:firebase.initializeApp({apiKey:"AIzaSyDNXJiUGj_ZO223yMWIXfRL4954iooLS-4",authDomain:"vp-oam-manual.firebaseapp.com",projectId:"vp-oam-manual",storageBucket:"vp-oam-manual.firebasestorage.app",messagingSenderId:"817382945972",appId:"1:817382945972:web:b805393e2aad16729993e1"});CL.db=firebase.firestore(app)}catch(e){CL.db=null}
+ cloudUI();if(!CL.db)return;
+ CL.db.collection("materialSummaries").onSnapshot(function(sn){CL.ok=true;CL.err=false;cloudApply(sn);cloudPush();cloudUI()},function(){CL.err=true;cloudUI()})}
 function entryItems(){var V=state.vals;return TABLE.filter(function(r){return (V[r.f]||"").trim()!==""}).map(function(r){return {f:r.f,q:V[r.f].trim()}})}
 function addHistory(){
  var items=entryItems(),notes=(state.vals["Notes"]||"").trim(),a=hload();
  var sig=state.fileName+"|"+JSON.stringify(items)+"|"+notes+"|"+(state.vals["Date1_af_date"]||"");
  var ex=a.filter(function(h){return h.sig===sig})[0];
  if(ex){ex.savedAt=new Date().toISOString();curId=ex.id}
- else{var id="h"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+ else{var id="m"+hhash(sig);
   a.unshift({id:id,sig:sig,savedAt:new Date().toISOString(),fileName:state.fileName,job:$("job").value.trim(),jobNo:$("jobno").value.trim(),
    reqDate:(state.vals["Date1_af_date"]||"").trim(),small:!!state.checks["Check Box4"],large:!!state.checks["Check Box2"],notes:notes,items:items});curId=id}
  hsave(a);drawHistory();
@@ -216,7 +237,7 @@ function drawHistory(){
   tr.appendChild(el("td","n",String(h.items.length)));
   var ac=el("td","act"),ob=el("button","ghost mini","Open");ob.type="button";ob.addEventListener("click",function(){openEntry(h.id)});ac.appendChild(ob);
   var rb=el("button","ghost mini",pendingDel===h.id?"Click again to remove":"Remove");rb.type="button";rb.style.marginLeft="6px";
-  rb.addEventListener("click",function(){if(pendingDel===h.id){var b=hload().filter(function(x){return x.id!==h.id});hsave(b);pendingDel=null;if(curId===h.id)curId=null;drawHistory()}else{pendingDel=h.id;drawHistory()}});
+  rb.addEventListener("click",function(){if(pendingDel===h.id){var b=hload().filter(function(x){return x.id!==h.id});hsave(b);if(CL.db){delete CL.seen[h.id];CL.db.collection("materialSummaries").doc(h.id).delete().then(null,function(){})}pendingDel=null;if(curId===h.id)curId=null;drawHistory()}else{pendingDel=h.id;drawHistory()}});
   ac.appendChild(rb);tr.appendChild(ac);tb.appendChild(tr)});
  t.appendChild(tb);
  if(!shown){box.appendChild(el("p","hint","Nothing in the history matches that."));return}
@@ -260,7 +281,7 @@ fi.addEventListener("change",function(){load(fi.files[0]);fi.value=""});
 ["dragenter","dragover"].forEach(function(n){drop.addEventListener(n,function(e){e.preventDefault();drop.classList.add("over")})});
 ["dragleave","drop"].forEach(function(n){drop.addEventListener(n,function(e){e.preventDefault();drop.classList.remove("over")})});
 drop.addEventListener("drop",function(e){var f=e.dataTransfer&&e.dataTransfer.files[0];if(f)load(f)});
-["job","jobno"].forEach(function(i){$(i).addEventListener("input",function(){render();updCur()})});drawHistory();
+["job","jobno"].forEach(function(i){$(i).addEventListener("input",function(){render();updCur()})});drawHistory();cloudInit();
 $("print").addEventListener("click",function(){
  var old=document.title,j=$("job").value.trim();document.title="Rough-in material summary"+(j?" - "+j:"");
  window.print();setTimeout(function(){document.title=old},800)});
